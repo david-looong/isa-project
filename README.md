@@ -19,12 +19,14 @@ The VM reads an ELF file and goes through the instruction pipeline stages (fetch
 This project is written in C++23 and does not contain any external dependencies. The project also utilizes architecture agnostic data sizes, so there are no types whose size depend on the architecture present in this project. Instead, standard integers (e.g., ```uint32_t```) are used in place of these types.
 
 ## Contents
-This repository contains all source files required to run the project as well as seven checkpoint folders. This project was graded in seven checkpoints as well as an overall final submission, so each checkpoint serves as a timestamp of where the project currently was at the time of submitting for that checkpoint. Each checkpoint folder includes the following:
+This repository contains all source files required to run the project in the ```src``` directory as well as seven checkpoint folders in the ```checks``` directory. This project was graded in seven checkpoints as well as an overall final submission, so each checkpoint serves as a timestamp of where the project currently was at the time of submitting for that checkpoint. Each checkpoint folder includes the following:
 * ```README.X.md``` - Build instructions on how to compile and run that version of the project. Compiling instructions are provided for both g++ and clang++. It also includes the source files for the project at the time of the checkpoint.
 * ```RUBRIC.X.md``` - The rubric for that particular checkpoint. It contains all the graded categories and subcategories that determines how many points would be earned. Per submission instructions, this file serves as a means for justifying why I believe I satisfy the specific criteria for each rubric category by citing the source files and code that accounts for it and providing a verbal explanation of what the code does.
 * ```check_X.zip``` - A zip folder that contains the source files of my project at the time of submitting for a particular checkpoint. Naturally, the contents of the folder grow with each checkpoint.
 
 ## Build Instructions
+
+Go into the src directory using ```cd src```.
 
 ### Compiling with g++
 
