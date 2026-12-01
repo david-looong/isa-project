@@ -39,6 +39,9 @@ struct HartPipelineObject {
     bool csr_write_pending;
     bool sfence_pending;
     bool request_pending;
+    bool mem_busy_next;
+    bool mem_busy_current;
+    bool fetch_busy;
     uint32_t syscall_num;
     uint32_t syscall_return_val;
     uint32_t a0;
@@ -93,6 +96,9 @@ struct HartPipelineObject {
         csr_write_pending = false;
         sfence_pending = false;
         request_pending = false;
+        mem_busy_next = false;
+        mem_busy_current = false;
+        fetch_busy = false;
         syscall_num = 0;
         syscall_return_val = 0;
         a0 = 0;

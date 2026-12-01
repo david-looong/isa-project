@@ -12,6 +12,7 @@ void memory_rising_edge(Hart &hart, HartPipelineObject &hpo) {
     hpo.mem_stall = false;
     hpo.csr_write_pending = false;
     hpo.sfence_pending = false;
+    hpo.mem_busy_next = false;
     hpo.mem_redirect = false;
     hpo.memory_pr = ParkReason::Running;
     MemorySystemResult result;
@@ -128,6 +129,16 @@ void memory_rising_edge(Hart &hart, HartPipelineObject &hpo) {
                     break;
             }
 
+            // If the memory access lost the bus, indicate a memory stall and a retry next tick, bubble the
+            // instruction with a NOP, and return.
+            if (result.busy) {
+                hpo.mem_busy_next = true;
+                hpo.mem_stall = true;
+                hpo.mem_wb_next = Latch();
+                hpo.mem_wb_next.i.inst = 0x00000013;
+                return;
+            }
+
             // If a fault does occur, the park request is recorded and the instruction is bubbled with a NOP.
             if (result.pr != ParkReason::Running) {
                 hpo.memory_pr = result.pr;
@@ -141,6 +152,16 @@ void memory_rising_edge(Hart &hart, HartPipelineObject &hpo) {
         } else if (hpo.mem_wb_next.i.memop <= 0b011 && hpo.mem_wb_next.i.memop != 0) {
             // Loads the value from RAM and checks if a LOAD access fault occurs.
             result = hart.access(hpo.mem_wb_next.i.result, 1 << (hpo.mem_wb_next.i.memop - 1), AccessType::Load);
+
+            // If the memory access lost the bus, indicate a memory stall and a retry next tick, bubble the
+            // instruction with a NOP, and return.
+            if (result.busy) {
+                hpo.mem_busy_next = true;
+                hpo.mem_stall = true;
+                hpo.mem_wb_next = Latch();
+                hpo.mem_wb_next.i.inst = 0x00000013;
+                return;
+            }
             
             // If a fault does occur, the park request is recorded and the instruction is bubbled with a NOP.
             if (result.pr != ParkReason::Running) {
@@ -159,6 +180,16 @@ void memory_rising_edge(Hart &hart, HartPipelineObject &hpo) {
         } else if (hpo.mem_wb_next.i.memop >= 0b101) {
             // Write to RAM the stored value in the disp field and check if a STORE access fault occurs.
             result = hart.access(hpo.mem_wb_next.i.result, 1 << ((hpo.mem_wb_next.i.memop & 0b11) - 1), AccessType::Store, hpo.mem_wb_next.i.disp);
+
+            // If the memory access lost the bus, indicate a memory stall and a retry next tick, bubble the
+            // instruction with a NOP, and return.
+            if (result.busy) {
+                hpo.mem_busy_next = true;
+                hpo.mem_stall = true;
+                hpo.mem_wb_next = Latch();
+                hpo.mem_wb_next.i.inst = 0x00000013;
+                return;
+            }
 
             // If a fault does occur, the park request is recorded and the instruction is bubbled with a NOP.
             if (result.pr != ParkReason::Running) {
@@ -205,6 +236,9 @@ void memory_falling_edge(Hart &hart, HartPipelineObject &hpo) {
 
     // Transfers ticks still left in memory hold as of the start of this tick.
     hpo.mem_wait_current = hpo.mem_wait_next;
+
+    // Set the status of the memory retry for the current tick.
+    hpo.mem_busy_current = hpo.mem_busy_next;
 
     return;
 }

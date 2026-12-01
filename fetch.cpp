@@ -18,6 +18,7 @@ Instruction fetch(Hart& hart, HartPipelineObject& hpo) {
     if (result.latency > 1) hpo.fetch_wait = result.latency - 1;
     else                    hpo.fetch_wait = 0;
     hpo.if_id_next.fault = result.pr;
+    hpo.fetch_busy = result.busy;
 
     return i;
 }
@@ -33,7 +34,7 @@ void fetch_rising_edge(Hart& hart, HartPipelineObject& hpo) {
     if (!hpo.fetch_valid && hpo.ex_mem_current.i.memop == 0) {
         // Fetches next instruction and extracts fields for predicting the next PC value.
         hpo.if_id_next.i = fetch(hart, hpo);
-        hpo.fetch_valid = true;
+        if (!hpo.fetch_busy)    hpo.fetch_valid = true;
         InstType type = classify_opcode(hpo.if_id_next.i.inst & 0x7F);
         auto [immediate, rd, funct3, rs1, rs2, funct7] = field_extraction(hpo.if_id_next.i.inst, type);
 

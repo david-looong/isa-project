@@ -21,6 +21,7 @@
 #include <barrier>
 #include <thread>
 #include <chrono>
+#include <atomic>
 
 // Runs the virtual machine until conditions met to exit are fulfilled.
 int main(int argc, char* argv[]) {
@@ -88,6 +89,8 @@ int main(int argc, char* argv[]) {
     SysCalls sys = {};
     bool stop_flag = false;
     bool phase_flag = false;
+    uint64_t tick = 0;
+    std::atomic<uint32_t> turn_counter{0};
     std::ofstream output;
     std::chrono::steady_clock::duration period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / final_config.hz));
     std::chrono::steady_clock::time_point next_tick = std::chrono::steady_clock::now();
@@ -116,9 +119,13 @@ int main(int argc, char* argv[]) {
                 if (harts[i].is_parked() && hpos[i].drain_ticks_left > 0)  hpos[i].drain_ticks_left--;
             }
 
-            // If there are no more active HARTs (i.e., the HART is parked and all older instructions have been resolved), stop the loop.
+            // If there are no more active HARTs (i.e., the HART is parked, all older instructions have been resolved, and a
+            // refused memory access isn't waiting to retry), stop the loop.
             for (uint32_t i = 0; i < harts.size(); i++) {
-                if (harts[i].is_parked() && hpos[i].drain_ticks_left == 0 && hpos[i].mem_wait_current == 0) active_harts--;
+                if (harts[i].is_parked() && hpos[i].drain_ticks_left == 0
+                && hpos[i].mem_wait_current == 0 && !hpos[i].mem_busy_current) {
+                    active_harts--;
+                }
             }
 
             // Stop is determined if an exit syscall occurs or there are no more active HARTs.
@@ -130,6 +137,9 @@ int main(int argc, char* argv[]) {
                 if (std::chrono::steady_clock::now() < next_tick)   std::this_thread::sleep_until(next_tick);
                 else                                                next_tick = std::chrono::steady_clock::now();
             }
+
+            if (harts.size() != 1)  turn_counter.store(0);
+            machine.set_tick(++tick);
         }
 
         // Swap the phase from rising to falling or vice versa.
@@ -140,16 +150,33 @@ int main(int argc, char* argv[]) {
     std::barrier sync_point(num_threads, on_completion);
 
     // Worker function for each thread. Does the rising/falling edge of indicated stage until an exit has been indicated
-    // or if there are no more active harts.
+    // or if there are no more active harts. If there are multiple HARTs, a fixed order of memory access is required
+    // to ensure contention is decided the same way on ever run. That way, fetch and memory never access on the same tick.
+    // Turns are skipped when one HART is being used since fetch and memory never both access on the same tick.
     auto worker = [&](uint32_t hartid, char stage) {
         do {
             switch(stage) {
-                case 'f':
+                case 'f': {
+                    if (harts.size() != 1) {
+                        uint32_t cur = turn_counter.load(std::memory_order_acquire);
+                        while (cur != 2 * hartid) {
+                            turn_counter.wait(cur, std::memory_order_acquire);
+                            cur = turn_counter.load(std::memory_order_acquire);
+                        }
+                    }
+
                     fetch_rising_edge(harts[hartid], hpos[hartid]);
+
+                    if (harts.size() != 1) {
+                        ++turn_counter;
+                        turn_counter.notify_all();
+                    }
+
                     sync_point.arrive_and_wait();
                     fetch_falling_edge(harts[hartid], hpos[hartid]);
                     sync_point.arrive_and_wait();
                     break;
+                }
                 case 'd':
                     decode_rising_edge(harts[hartid], hpos[hartid], final_config.m, final_config.a);
                     sync_point.arrive_and_wait();
@@ -162,12 +189,27 @@ int main(int argc, char* argv[]) {
                     execute_falling_edge(harts[hartid], hpos[hartid]);
                     sync_point.arrive_and_wait();
                     break;
-                case 'm':
+                case 'm': {
+                    if (harts.size() != 1) {
+                        uint32_t cur = turn_counter.load(std::memory_order_acquire);
+                        while (cur != 2 * hartid + 1) {
+                            turn_counter.wait(cur, std::memory_order_acquire);
+                            cur = turn_counter.load(std::memory_order_acquire);
+                        }
+                    }
+
                     memory_rising_edge(harts[hartid], hpos[hartid]);
+
+                    if (harts.size() != 1) {
+                        ++turn_counter;
+                        turn_counter.notify_all();
+                    }
+
                     sync_point.arrive_and_wait();
                     memory_falling_edge(harts[hartid], hpos[hartid]);
                     sync_point.arrive_and_wait();
                     break;
+                }
                 case 'w':
                     writeback_rising_edge(harts[hartid], hpos[hartid]);
                     sync_point.arrive_and_wait();

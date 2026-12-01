@@ -72,8 +72,8 @@ void execute_rising_edge(Hart& hart, HartPipelineObject& hpo) {
     hpo.branch_resolved_tick = false;
     hpo.execute_pr = ParkReason::Running;
 
-    // If still ticks present in the memory hold, do nothing to protect forwarded operands.
-    if (hpo.mem_wait_current > 0)   return;
+    // If still ticks present in the memory hold or a memory access is waiting to retry, do nothing to protect forwarded operands.
+    if (hpo.mem_wait_current > 0 || hpo.mem_busy_current)   return;
 
     // If the instruction has a fault, the HART's park request is recorded and execute stops.
     if (hpo.id_ex_current.fault != ParkReason::Running) {

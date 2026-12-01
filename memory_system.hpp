@@ -4,8 +4,9 @@
  * the following: several enum classes to classify parking reasons, access types, and
  * atomic ops; a struct to hold contents of a memory operation; a struct to hold an
  * entry of a directory for -cC dir; a struct for a TLB entry; a struct for per-HART TLBs;
- * a struct for HART reservations when LR or SC are involved; a struct to hold all cache
- * config settings; and a memory system class where the memory seam and caches live.
+ * a struct for HART reservations when LR or SC are involved; a struct for recording if a
+ * line is being filled by another HART; a struct to hold all cache config settings; and a
+ * memory system class where the memory seam and caches live.
 */
 
 #ifndef MEMORY_SYSTEM_HPP
@@ -30,11 +31,14 @@ struct MemorySystemResult {
     uint32_t data = 0;
     uint32_t latency = 0;
     ParkReason pr = ParkReason::Running;
+    bool busy = false;
 };
 
 struct DirEntry {
     std::atomic<uint16_t> sharers = 0;
     std::mutex dir_lock;
+    uint64_t bus_used_at_tick = UINT64_MAX;
+    uint32_t bus_used_by_hart = 0;
 };
 
 struct TLBEntry {
@@ -57,6 +61,11 @@ struct PerHartTLB {
 struct Reservation {
     bool valid = false;
     uint32_t word_addr = 0;
+};
+
+struct FillsRecord {
+    uint64_t done_tick = 0;
+    uint32_t hartid = 0;
 };
 
 struct Settings {
@@ -93,8 +102,12 @@ class MemorySystem {
         std::unique_ptr<uint8_t[]> ram;
         Settings s;
         uint32_t granule;
+        uint64_t tick;
+        uint64_t bus_used_at_tick;
+        uint32_t bus_used_by_hart;
         std::vector<Reservation> reservations;
         std::vector<PerHartTLB> tlbs;
+        std::unordered_map<uint64_t, FillsRecord> fills_records;
         std::vector<Cache> L1;
         std::vector<Cache> L2;
         std::optional<Cache> L3;
@@ -104,6 +117,7 @@ class MemorySystem {
         std::mutex l3_mutex;
         std::mutex ram_mutex;
         std::mutex reservation_mutex;
+        std::mutex fills_mutex;
         std::vector<std::mutex> cache_mutexes;
         uint32_t read(uint32_t addr, uint8_t size);
         void write(uint32_t addr, uint8_t size, uint32_t value);
@@ -126,11 +140,12 @@ class MemorySystem {
         MemorySystem(uint32_t mem_size, Settings settings);
         MemorySystemResult access(uint32_t vaddr, uint8_t size, AccessType type, [[maybe_unused]] uint32_t mhartid, [[maybe_unused]] uint32_t satp, uint32_t store_val, [[maybe_unused]] uint32_t amo_operand, [[maybe_unused]] AtomicOps op);
         MemorySystemResult phys_access(uint64_t paddr, uint8_t size, AccessType type, [[maybe_unused]] uint32_t mhartid, [[maybe_unused]] uint32_t satp, uint32_t store_val, [[maybe_unused]] uint32_t amo_operand, [[maybe_unused]] AtomicOps op);
-        ParkReason translate(uint32_t vaddr, AccessType type, uint32_t hartid, uint32_t satp, uint64_t &paddr, uint64_t &latency);
+        ParkReason translate(uint32_t vaddr, AccessType type, uint32_t hartid, uint32_t satp, uint64_t &paddr, uint64_t &latency, bool &walk_busy);
         void sfence(uint32_t hartid);
         uint32_t get_memory_size();
         Cache& get_cache_level(uint32_t hartid, uint32_t level_num);
         uint16_t dir_sharers(uint64_t base);
+        void set_tick(uint64_t tick_val);
 };
 
 

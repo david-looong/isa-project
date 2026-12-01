@@ -23,6 +23,7 @@ class Machine {
         uint32_t read(uint32_t addr, uint8_t size);
         void write(uint32_t addr, uint8_t size, uint32_t value);
         void sfence(uint32_t hartid);
+        void set_tick(uint64_t tick);
 };
 
 #endif // MACHINE_HPP

@@ -7,7 +7,7 @@
 #include "memory_system.hpp"
 
 // Initializes RAM + cache settings as well as sets up cache levels.
-MemorySystem::MemorySystem(uint32_t mem_size, Settings settings) : mem_size(mem_size), ram(new uint8_t[mem_size]), s(settings), granule(granule_size()), cache_mutexes(settings.harts) {
+MemorySystem::MemorySystem(uint32_t mem_size, Settings settings) : mem_size(mem_size), ram(new uint8_t[mem_size]), s(settings), granule(granule_size()), tick(0), bus_used_at_tick(UINT64_MAX), bus_used_by_hart(0), cache_mutexes(settings.harts) {
     if (settings.cL >= 1) {
         for (uint32_t i = 0; i < settings.harts; i++) {
             L1.push_back(Cache(settings.cS1, settings.cB1, settings.c1_type, settings.cW1, settings.cE1));
@@ -206,9 +206,16 @@ MemorySystemResult MemorySystem::access(uint32_t vaddr, uint8_t size, AccessType
     MemorySystemResult result;
     uint64_t paddr = 0;
     uint64_t latency = 0;
+    bool walk_busy = false;
 
     // If a fault occurs, no memory access can occur.
-    result.pr = translate(vaddr, type, mhartid, satp, paddr, latency);
+    result.pr = translate(vaddr, type, mhartid, satp, paddr, latency, walk_busy);
+
+    if (walk_busy) {
+        result.busy = true;
+        return result;
+    }
+
     if (result.pr != ParkReason::Running) {
         return result;
     }
@@ -221,7 +228,7 @@ MemorySystemResult MemorySystem::access(uint32_t vaddr, uint8_t size, AccessType
 }
 
 // Translates the virtual address to a physical address for one HART.
-ParkReason MemorySystem::translate(uint32_t vaddr, AccessType type, uint32_t hartid, uint32_t satp, uint64_t &paddr, uint64_t &latency) {
+ParkReason MemorySystem::translate(uint32_t vaddr, AccessType type, uint32_t hartid, uint32_t satp, uint64_t &paddr, uint64_t &latency, bool &walk_busy) {
     // satp.MODE = 0 means no translation and the TLB is never touched.
     // Also covers -mmu off since Csr never stores satp, so it stays 0.
     if (satp >> 31 == 0) {
@@ -275,6 +282,11 @@ ParkReason MemorySystem::translate(uint32_t vaddr, AccessType type, uint32_t har
     for (int32_t lvl = 1; lvl >= 0; lvl--) {
         uint64_t vpn = (lvl == 1) ? vaddr >> 22 : (vaddr >> 12) & 0x3FF;
         pte_result = phys_access(a + vpn * 4, 4, AccessType::Load, hartid, satp, 0, 0, AtomicOps::Swap);
+
+        if (pte_result.busy) {
+            walk_busy = true;
+            return ParkReason::Running;
+        }
 
         if (pte_result.pr != ParkReason::Running)   return pte_result.pr;
         latency += pte_result.latency;
@@ -378,6 +390,7 @@ MemorySystemResult MemorySystem::phys_access(uint64_t paddr, uint8_t size, Acces
     std::unique_lock<std::mutex> dir_lock_1;
     std::unique_lock<std::mutex> dir_lock_2;
     std::vector<std::unique_lock<std::mutex>> cache_locks;
+    bool bus_flag = false;
 
     // Bounds checking RAM.
     if (paddr + size > mem_size) {
@@ -428,6 +441,68 @@ MemorySystemResult MemorySystem::phys_access(uint64_t paddr, uint8_t size, Acces
     bool is_write = (type == AccessType::Store || (type == AccessType::SC && reservations[mhartid].valid && reservations[mhartid].word_addr == paddr) || type == AccessType::Amo);
     lock.unlock();
 
+    bool needs_bus = false;
+
+    // Decides whether the access needs a bus (coherence transaction).
+    if (is_read || is_write) {
+        if (coherent) {
+            for (uint32_t i = 0; i < granules.size(); i++) {
+                granules[i].second = my_state(mhartid, granules[i].first);
+                needs_bus |= ((is_read && granules[i].second == Mesi::I) || (is_write && (granules[i].second == Mesi::S || granules[i].second == Mesi::I)));
+            }
+        } else {
+            needs_bus = (s.cL == 0);
+        }
+    }
+
+    // If a bus is needed, let it ride along if every line is already being filled by another HART,
+    // otherwise refuse it if the bus (or the directory entry) was already used this tick by another HART,
+    // or claim it.
+    if (needs_bus) {
+        bool riding = true;
+
+        {
+            std::lock_guard<std::mutex> fills_lock(fills_mutex);
+
+            for (uint32_t i = 0; i < granules.size(); i++) {
+                std::unordered_map<uint64_t, FillsRecord>::iterator rec = fills_records.find(granules[i].first);
+
+                if (!(rec != fills_records.end() && rec->second.hartid != mhartid
+                && rec->second.done_tick > tick)) {
+                    riding = false;
+                }
+            }
+        }
+
+        if (!riding) {
+            if (s.cC == CacheCoherency::dir && coherent) {
+                for (uint32_t i = 0; i < granules.size(); i++) {
+                    DirEntry& entry = dir_map_access(granules[i].first);
+                    
+                    if (entry.bus_used_at_tick == tick && entry.bus_used_by_hart != mhartid) {
+                        result.busy = true;
+                        return result;
+                    }
+                }
+
+                for (uint32_t i = 0; i < granules.size(); i++) {
+                    DirEntry& entry = dir_map_access(granules[i].first);
+
+                    entry.bus_used_at_tick = tick;
+                    entry.bus_used_by_hart = mhartid;
+                }
+            } else {
+                if (bus_used_at_tick == tick && bus_used_by_hart != mhartid) {
+                    result.busy = true;
+                    return result;
+                }
+
+                bus_used_at_tick = tick;
+                bus_used_by_hart = mhartid;
+            }
+        }
+    }
+
     // Only occurs if coherency is activated.
     if ((is_read || is_write) && coherent) {
         // Bus transaction per granule, which determines whether the granule is shared across
@@ -437,11 +512,15 @@ MemorySystemResult MemorySystem::phys_access(uint64_t paddr, uint8_t size, Acces
             if (is_read) {
                 if (granules[i].second == Mesi::I) {
                     bool shared = bus_transaction(mhartid, granules[i].first, BusOp::Rd, deepest);
+                    bus_flag = true;
                     if (shared) granules[i].second = Mesi::S;
                     else        granules[i].second = Mesi::E;
                 }
             } else if (is_write) {
-                if (granules[i].second == Mesi::S || granules[i].second == Mesi::I)   bus_transaction(mhartid, granules[i].first, BusOp::RdX, deepest);
+                if (granules[i].second == Mesi::S || granules[i].second == Mesi::I) {
+                    bus_transaction(mhartid, granules[i].first, BusOp::RdX, deepest);
+                    bus_flag = true;
+                }
             }
         }
     }
@@ -547,6 +626,30 @@ MemorySystemResult MemorySystem::phys_access(uint64_t paddr, uint8_t size, Acces
     else if (deepest == 1)      result.latency = s.L1;
     else if (deepest == 2)      result.latency = s.L2;
     else if (deepest == 3)      result.latency = s.L3;
+
+    bool shared_level = deepest == 3 || deepest == s.cL + 1;
+    if ((is_read || is_write) && (shared_level || bus_flag)) {
+        std::lock_guard<std::mutex> fills_lock(fills_mutex);
+        uint64_t largest_remaining_time = 0;
+        for (uint32_t i = 0; i < granules.size(); i++) {
+            auto rec = fills_records.find(granules[i].first);
+
+            if (rec != fills_records.end() && rec->second.hartid != mhartid
+            && rec->second.done_tick > tick && largest_remaining_time < rec->second.done_tick - tick) {
+                largest_remaining_time = rec->second.done_tick - tick;
+            }
+        }
+
+        if (largest_remaining_time != 0)    result.latency = largest_remaining_time;
+
+        for (uint32_t i = 0; i < granules.size(); i++) {
+            FillsRecord& rec = fills_records[granules[i].first];
+            if (shared_level && (rec.hartid == mhartid || rec.done_tick <= tick)) {
+                fills_records[granules[i].first].done_tick = tick + result.latency;
+                fills_records[granules[i].first].hartid = mhartid;
+            }
+        }
+    }
     
     return result;
 }
@@ -709,4 +812,10 @@ DirEntry& MemorySystem::dir_map_access(uint64_t base) {
     std::lock_guard<std::mutex> lock(map_mutex);
 
     return dir[base];
+}
+
+// Sets the machine's clock as the memory system sees it.
+void MemorySystem::set_tick(uint64_t tick_val) {
+    tick = tick_val;
+    return;
 }

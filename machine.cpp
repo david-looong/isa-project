@@ -31,3 +31,8 @@ void Machine::write(uint32_t addr, uint8_t size, uint32_t value) {
 void Machine::sfence(uint32_t hartid) {
     return mem_system.sfence(hartid);
 }
+
+// Sets the machine's clock as the memory system sees it.
+void Machine::set_tick(uint64_t tick) {
+    return mem_system.set_tick(tick);
+}
