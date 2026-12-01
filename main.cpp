@@ -151,8 +151,8 @@ int main(int argc, char* argv[]) {
 
     // Worker function for each thread. Does the rising/falling edge of indicated stage until an exit has been indicated
     // or if there are no more active harts. If there are multiple HARTs, a fixed order of memory access is required
-    // to ensure contention is decided the same way on ever run. That way, fetch and memory never access on the same tick.
-    // Turns are skipped when one HART is being used since fetch and memory never both access on the same tick.
+    // to ensure contention is decided the same way on every run. Turns are skipped when one HART is being used since fetch
+    // and memory never both access on the same tick.
     auto worker = [&](uint32_t hartid, char stage) {
         do {
             switch(stage) {

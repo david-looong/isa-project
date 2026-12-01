@@ -211,11 +211,13 @@ MemorySystemResult MemorySystem::access(uint32_t vaddr, uint8_t size, AccessType
     // If a fault occurs, no memory access can occur.
     result.pr = translate(vaddr, type, mhartid, satp, paddr, latency, walk_busy);
 
+    // If the PTE walk is waiting for a retry, return.
     if (walk_busy) {
         result.busy = true;
         return result;
     }
 
+    // If a fault occurs, return.
     if (result.pr != ParkReason::Running) {
         return result;
     }
@@ -627,6 +629,8 @@ MemorySystemResult MemorySystem::phys_access(uint64_t paddr, uint8_t size, Acces
     else if (deepest == 2)      result.latency = s.L2;
     else if (deepest == 3)      result.latency = s.L3;
 
+    // A request for a line another HART is still filling takes that fill's remaining time as its latency.
+    // An access that reached L3 or RAM records when its own fill finishes.
     bool shared_level = deepest == 3 || deepest == s.cL + 1;
     if ((is_read || is_write) && (shared_level || bus_flag)) {
         std::lock_guard<std::mutex> fills_lock(fills_mutex);
